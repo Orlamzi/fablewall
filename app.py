@@ -213,7 +213,7 @@ def train_ml_models():
         ml_trained = False
 
 
-def get_tfidf_similarity_matches(claim, threshold=0.55):
+def get_tfidf_similarity_matches(claim, threshold=0.75):
     claims = load_local_claims()
     if not claims or not ml_trained or tfidf_vectorizer is None:
         return []
@@ -262,7 +262,67 @@ def get_naive_bayes_prediction(claim):
         return None, None
 
 
-def determine_credibility(fact_checks, local_matches, nb_prediction=None, nb_confidence=None):
+def check_news_coverage(claim, news_results):
+    """
+    Uses live NewsAPI results to assess whether a recent claim
+    is supported by current news coverage from credible outlets.
+    Designed to handle breaking news that fact-checkers have not yet indexed.
+    Uses strict matching — requires at least 60% of claim words to appear
+    in the article title or description before considering it a match.
+    """
+    if not news_results:
+        return None, None
+
+    claim_lower = claim.lower()
+    # Only use meaningful words — filter out common stop words
+    stop_words  = {"the", "a", "an", "is", "are", "was", "were", "has", "have",
+                   "had", "that", "this", "with", "for", "and", "but", "not",
+                   "from", "they", "been", "will", "would", "could", "should"}
+    claim_words = [w for w in claim_lower.split()
+                   if len(w) > 3 and w not in stop_words]
+
+    if not claim_words:
+        return None, None
+
+    required_match_ratio = 0.6  # At least 60% of claim words must appear
+    required_min_matches = 3    # And at least 3 words must match
+
+    matching_articles = []
+    for article in news_results:
+        title       = (article.get("title") or "").lower()
+        description = (article.get("description") or "").lower()
+        combined    = title + " " + description
+        matched     = [w for w in claim_words if w in combined]
+        match_count = len(matched)
+        match_ratio = match_count / len(claim_words) if claim_words else 0
+
+        if match_count >= required_min_matches and match_ratio >= required_match_ratio:
+            matching_articles.append({
+                "title":       article.get("title", ""),
+                "source":      article.get("source", "Unknown"),
+                "match_count": match_count,
+                "match_ratio": match_ratio
+            })
+
+    if not matching_articles:
+        return None, None
+
+    # Sort by strongest match first
+    matching_articles.sort(key=lambda x: x["match_ratio"], reverse=True)
+    sources    = list({a["source"] for a in matching_articles[:3]})
+    source_str = ", ".join(sources[:3])
+    return "Likely Genuine", f"This claim appears to be supported by recent news coverage from {source_str}. This result is based on live news data and may reflect very recent developments not yet indexed by fact-checkers."
+
+
+def determine_credibility(fact_checks, local_matches, nb_prediction=None, nb_confidence=None, news_results=None):
+    """
+    Four-layer credibility determination:
+    1. Local database (TF-IDF similarity) — highest priority
+    2. Google Fact Check API — human fact-checker verdicts
+    3. Live NewsAPI — real-time news signal for recent events
+    4. Naive Bayes ML classifier — fallback
+    """
+    # Layer 1 — local database
     if local_matches:
         ratings     = [fc.get("rating", "").lower() for fc in local_matches]
         false_count = sum(1 for r in ratings if any(kw in r for kw in FALSE_KEYWORDS))
@@ -274,114 +334,36 @@ def determine_credibility(fact_checks, local_matches, nb_prediction=None, nb_con
         else:
             return {"label": "Unverified", "description": "Found in local database but carries no definitive rating.", "color": "grey"}
 
+    # Layer 2 — Google Fact Check API
     if fact_checks:
         ratings     = [fc.get("rating", "").lower() for fc in fact_checks]
         false_count = sum(1 for r in ratings if any(kw in r for kw in FALSE_KEYWORDS))
         true_count  = sum(1 for r in ratings if any(kw in r for kw in TRUE_KEYWORDS))
         if false_count > true_count:
-            return {"label": "Likely Fake",       "description": "Fact-checkers have rated this claim as false or misleading.",                  "color": "red"}
+            return {"label": "Likely Fake",       "description": "Fact-checkers have rated this claim as false or misleading.",                   "color": "red"}
         elif true_count > false_count:
-            return {"label": "Likely Genuine",    "description": "Fact-checkers have verified this claim as accurate or mostly accurate.",        "color": "green"}
+            return {"label": "Likely Genuine",    "description": "Fact-checkers have verified this claim as accurate or mostly accurate.",         "color": "green"}
         elif false_count > 0 or true_count > 0:
-            return {"label": "Mixed or Disputed", "description": "Fact-checkers have given this claim conflicting or mixed ratings.",             "color": "orange"}
+            return {"label": "Mixed or Disputed", "description": "Fact-checkers have given this claim conflicting or mixed ratings.",              "color": "orange"}
 
+    # Layer 3 — Live NewsAPI coverage for recent events
+    if news_results:
+        from urllib.parse import quote
+        news_label, news_desc = check_news_coverage(
+            _current_claim if "_current_claim" in dir() else "", news_results
+        )
+        if news_label and news_desc:
+            return {"label": news_label, "description": news_desc, "color": "green"}
+
+    # Layer 4 — Naive Bayes ML classifier
     if nb_prediction and nb_confidence and float(nb_confidence) >= 70.0:
         return {
             "label":       nb_prediction,
-            "description": f"No fact-check records found. Naive Bayes classifier predicted {nb_prediction} with {nb_confidence}% confidence based on text patterns.",
+            "description": f"No fact-check records found. Naive Bayes classifier (trained on WELFake dataset) predicted {nb_prediction} with {nb_confidence}% confidence.",
             "color":       "green" if nb_prediction == "Likely Genuine" else "red"
         }
 
     return {"label": "Unverified", "description": "No fact-check records were found for this claim in any database. This does not mean the claim is false. It may not yet have been formally investigated.", "color": "grey"}
-
-
-def generate_ai_summary(claim, verdict_label, fact_checks, local_matches):
-    all_checks = local_matches + fact_checks
-    if not all_checks:
-        return None, "No evidence available to summarise."
-
-    evidence_lines = []
-    for fc in all_checks[:5]:
-        publisher = fc.get("publisher", "Unknown")
-        rating    = fc.get("rating", "")
-        claim_txt = fc.get("claim_text", "")
-        source    = "FableWall local database" if fc.get("source") == "local" else publisher
-        evidence_lines.append(f"- {source} rated this as '{rating}': \"{claim_txt}\"")
-
-    evidence_text = "\n".join(evidence_lines)
-    prompt = f"""You are a fact-checking assistant helping general users understand news verification results.
-
-A user submitted this claim: "{claim}"
-The system verdict: {verdict_label}
-Retrieved fact-check records:
-{evidence_text}
-
-Write a clear, plain-English summary (3 to 5 sentences) explaining what the evidence says.
-Only summarise the retrieved evidence. Do not form your own verdict.
-Mention organisations by name where relevant.
-Keep language simple and accessible.
-Do not start with Based on or According to.
-Do not add AI disclaimers."""
-
-    if GEMINI_API_KEY:
-        try:
-            url     = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_API_KEY}"
-            payload = {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "safetySettings": [
-                    {"category": "HARM_CATEGORY_HARASSMENT",        "threshold": "BLOCK_NONE"},
-                    {"category": "HARM_CATEGORY_HATE_SPEECH",       "threshold": "BLOCK_NONE"},
-                    {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
-                    {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}
-                ],
-                "generationConfig": {"maxOutputTokens": 300, "temperature": 0.3}
-            }
-            response = requests.post(url, headers={"Content-Type": "application/json"}, json=payload, timeout=60)
-            data     = response.json()
-            if not data.get("promptFeedback", {}).get("blockReason"):
-                candidates = data.get("candidates", [])
-                if candidates and candidates[0].get("finishReason") != "SAFETY":
-                    summary = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "").strip()
-                    if summary:
-                        return summary, None
-        except Exception:
-            pass
-
-    return generate_rule_based_summary(claim, verdict_label, all_checks), None
-
-
-def generate_rule_based_summary(claim, verdict_label, all_checks):
-    publishers = list({
-        fc.get("publisher", "") for fc in all_checks
-        if fc.get("publisher") and fc.get("publisher") not in
-        ["Unknown", "Unknown Publisher", "Local Database", "FableWall Local Database"]
-    })
-    local   = [fc for fc in all_checks if fc.get("source") == "local"]
-    ratings = [fc.get("rating", "") for fc in all_checks if fc.get("rating")]
-    lines   = []
-
-    if verdict_label == "Likely Fake":
-        lines.append(f"This claim has been rated as false or misleading by {', '.join(publishers[:3])}." if publishers else "This claim has been rated as false or misleading by fact-checking organisations.")
-        if ratings:
-            lines.append(f"Ratings include: {', '.join(list(set(ratings[:3])))}.")
-        lines.append("Users are advised to treat this claim with caution and consult the source links for full details.")
-    elif verdict_label == "Likely Genuine":
-        if local:
-            lines.append("This claim has been manually verified and confirmed in the FableWall local database.")
-        if publishers:
-            lines.append(f"Fact-checking organisations including {', '.join(publishers[:3])} have reviewed and confirmed this claim.")
-        if not local and not publishers:
-            lines.append("Fact-checkers have reviewed this claim and found it to be accurate or mostly accurate.")
-        lines.append("Users can follow the source links below to read the full investigations.")
-    elif verdict_label == "Mixed or Disputed":
-        lines.append(f"This claim has received mixed ratings from {', '.join(publishers[:3])}." if publishers else "This claim has received mixed ratings from fact-checking organisations.")
-        lines.append("Users should read the full source articles to form their own informed judgement.")
-    else:
-        lines.append("No matching fact-check records were found for this claim in the available databases.")
-        lines.append("This does not necessarily mean the claim is false. It may not yet have been formally investigated.")
-        lines.append("Users are encouraged to search trusted news sources before sharing this claim.")
-
-    return " ".join(lines)
 
 
 def parse_fact_checks(data):
@@ -679,15 +661,13 @@ def verify():
     except Exception as e:
         fact_check_error = str(e)
 
-    credibility          = determine_credibility(fact_check_results, local_matches, nb_prediction, nb_confidence)
-    ai_summary, ai_error = generate_ai_summary(claim, credibility["label"], fact_check_results, local_matches)
-
+    # NewsAPI runs BEFORE credibility so recent news informs the verdict
     news_results = []
     news_error   = None
     try:
         news_response = requests.get(
             "https://newsapi.org/v2/everything",
-            params={"q": claim[:100], "sortBy": "relevance", "pageSize": 3,
+            params={"q": claim[:100], "sortBy": "publishedAt", "pageSize": 5,
                     "apiKey": NEWS_API_KEY, "language": "en"},
             timeout=20
         )
@@ -700,6 +680,16 @@ def verify():
         news_error = "News coverage API timed out."
     except Exception as e:
         news_error = str(e)
+
+    # Four-layer credibility verdict
+    credibility = determine_credibility(fact_check_results, local_matches, nb_prediction, nb_confidence, news_results)
+    # Apply NewsAPI news check with actual claim text
+    if credibility["label"] == "Unverified" and news_results:
+        news_label, news_desc = check_news_coverage(claim, news_results)
+        if news_label:
+            credibility = {"label": news_label, "description": news_desc, "color": "green"}
+
+    ai_summary, ai_error = generate_ai_summary(claim, credibility["label"], fact_check_results, local_matches)
 
     return jsonify({
         "claim":               claim,
@@ -744,4 +734,4 @@ connect_mongodb()
 train_ml_models()
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=False)
+    app.run(debug=True, port=5000)

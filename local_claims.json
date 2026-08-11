@@ -199,23 +199,15 @@
         "qualification"
       ],
       "claim_text": "Nigeria has qualified for the 2026 World Cup",
-      "verdict": "Likely True",
-      "rating": "Confirmed — Super Eagles qualified for the 2026 FIFA World Cup",
-      "explanation": "The Nigerian national football team, the Super Eagles, successfully qualified for the 2026 FIFA World Cup to be hosted in the United States, Canada, and Mexico.",
+      "verdict": "Likely False",
+      "rating": "Confirmed — Super Eagles did not qualify for the 2026 FIFA World Cup",
+      "explanation": "The Nigerian national football team, the Super Eagles, did not qualify for the 2026 FIFA World Cup to be hosted in the United States, Canada, and Mexico.",
       "source": "CAF, FIFA, NFF Official",
       "url": "https://www.fifa.com",
       "date_added": "2025-01-01"
     },
     {
-      "keywords": [
-        "covid",
-        "vaccine",
-        "chip",
-        "microchip",
-        "5g",
-        "bill gates",
-        "tracking"
-      ],
+      "keywords": ["nigeria", "super eagles", "qualified", "qualification", "caf"],
       "claim_text": "COVID-19 vaccines contain microchips for tracking people",
       "verdict": "Likely False",
       "rating": "False — Thoroughly debunked by WHO, CDC, and multiple independent fact-checkers worldwide",
