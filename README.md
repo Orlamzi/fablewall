@@ -1,4 +1,4 @@
-# VerifyIt — News Fact-Checking and Authenticity Verification Platform
+# FableWall — News Fact-Checking and Authenticity Verification Platform
 
 A web-based platform that allows users to verify news claims by cross-referencing them against real fact-check databases maintained by credible organisations worldwide. Built for the Final Year Project, Department of Information Technology, University of Ilorin.
 
@@ -19,7 +19,7 @@ A web-based platform that allows users to verify news claims by cross-referencin
 ## Project Structure
 
 ```
-verifyit/
+FableWall/
 ├── app.py              # Flask backend server
 ├── index.html          # Frontend (open directly in browser)
 ├── requirements.txt    # Python dependencies
